@@ -10,7 +10,7 @@ from django.conf import settings
 
 # Module imports
 from plane.license.models import InstanceConfiguration
-from plane.license.utils.encryption import decrypt_data
+from plane.license.utils.encryption import decrypt_data_with_status, encrypt_data
 
 
 # Helper function to return value from the passed key
@@ -24,7 +24,22 @@ def get_configuration_value(keys):
             for item in instance_configuration:
                 if key.get("key") == item.get("key"):
                     if item.get("is_encrypted", False):
-                        environment_list.append(decrypt_data(item.get("value")))
+                        plaintext, used_legacy = decrypt_data_with_status(item.get("value"))
+                        if used_legacy and plaintext:
+                            try:
+                                new_encrypted = encrypt_data(plaintext)
+                                if new_encrypted:
+                                    # Filter on the current ciphertext as an
+                                    # optimistic-concurrency guard: if a concurrent
+                                    # request already re-encrypted this row the
+                                    # UPDATE will match 0 rows and we skip safely.
+                                    InstanceConfiguration.objects.filter(
+                                        key=item.get("key"),
+                                        value=item.get("value"),
+                                    ).update(value=new_encrypted)
+                            except Exception:
+                                pass
+                        environment_list.append(plaintext)
                     else:
                         environment_list.append(item.get("value"))
 
